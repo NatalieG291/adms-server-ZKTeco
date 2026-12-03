@@ -84,6 +84,19 @@
                                         </div>
                                     </div>
                                 </div>
+                                @if (config('company.multiempresa'))
+                                    <div class="col-md-12">
+                                        <div class="dropdown-container" id="companyPermissionsSelect">
+                                            <div class="dropdown-button noselect w-100">
+                                                <div class="dropdown-label">Empresas permitidas</div>
+                                                <div class="dropdown-quantity">(<span class="quantity"></span>)</div>
+                                            </div>
+                                            <div class="dropdown-list-permissions">
+                                                <ul class="dropdown-list-permissions"></ul>
+                                            </div>
+                                        </div>
+                                    </div>
+                                @endif
                             </div>
                         </div>
                     </div>
@@ -130,19 +143,22 @@
 
             function createListItem(usr) {
                 const li = document.createElement("li");
-                const capName = `${usr.description}`;
+                const label = document.createElement("label");
+                const checkbox = document.createElement("input");
+                const text = document.createElement("span");
+                const checkmark = document.createElement("span");
 
-                li.innerHTML = `
-                    <label class="checkbox-wrap">
-                        <input name="${usr.name}" type="checkbox">
-                        <span>${capName}</span>
-                        <span class="checkmark"></span>
-                    </label>
-                `;
+                label.className = "checkbox-wrap";
+                checkbox.name = usr.name;
+                checkbox.type = "checkbox";
+                text.textContent = usr.description;
+                checkmark.className = "checkmark";
+                label.append(checkbox, text, checkmark);
+                li.appendChild(label);
                 return li;
             }
 
-            const allPermissionsLists = document.querySelectorAll(".dropdown-list-permissions ul");
+            const allPermissionsLists = document.querySelectorAll("#permissionsSelect ul");
 
             fetch("{{ route('users.get-permissions') }}", {
                 method: "GET",
@@ -161,6 +177,29 @@
                     });
                 });
             });
+
+            const companyList = document.querySelector("#companyPermissionsSelect ul");
+            if (companyList) {
+                fetch("{{ route('users.get-companies') }}", {
+                    method: "GET",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRF-TOKEN": "{{ csrf_token() }}"
+                    }
+                })
+                .then(r => r.json())
+                .then(data => {
+                    data.companies.forEach(company => {
+                        companyList.appendChild(createListItem({
+                            name: company.clave,
+                            description: company.nombre
+                        }));
+                    });
+                    companyList.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
+                        checkbox.checked = window.editingCompanyKeys?.includes(checkbox.name) || false;
+                    });
+                });
+            }
         });
     </script>
     @php
@@ -169,6 +208,7 @@
             'getUserPermissions' => route('users.get-user-permissions'),
             'newUser' => route('users.new-user'),
             'dropUser' => route('users.drop-user'),
+            'getCompanies' => route('users.get-companies'),
             'csrfToken' => csrf_token(),
         ];
     @endphp

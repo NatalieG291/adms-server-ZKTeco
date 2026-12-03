@@ -6,6 +6,7 @@ use Yajra\DataTables\Facades\Datatables;
 use Illuminate\Http\Request;
 use App\Models\Device;
 use App\Models\Attendance;
+use App\Services\CompanyDirectory;
 use DB;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Storage;
@@ -20,13 +21,22 @@ class EmployeeController extends Controller
         $end = $start + $perPage;
         $busqueda = isset($_GET['busqueda']) ? trim($_GET['busqueda']) : '';
 
-        $params = [];
-        $filterCondition = '';
-        if($busqueda !== '') {
-            $filterCondition = "WHERE (employee_id LIKE ? OR name LIKE ?)";
-            $params[] = "%$busqueda%";
-            $params[] = "%$busqueda%";
+        $filterConditions = [];
+        $filterBindings = [];
+        $companyFilter = app(CompanyDirectory::class)
+            ->employeeVisibilityCondition('employees.Company');
+        if ($companyFilter) {
+            $filterConditions[] = $companyFilter[0];
+            $filterBindings = array_merge($filterBindings, $companyFilter[1]);
         }
+        if ($busqueda !== '') {
+            $filterConditions[] = '(employee_id LIKE ? OR name LIKE ?)';
+            $filterBindings[] = "%$busqueda%";
+            $filterBindings[] = "%$busqueda%";
+        }
+        $filterCondition = $filterConditions
+            ? 'WHERE ' . implode(' AND ', $filterConditions)
+            : '';
 
         $sql = "SELECT t.id,t.employee_id,name,
                 case when pri = 0 then 'Empleado' 
@@ -69,15 +79,13 @@ class EmployeeController extends Controller
                 LEFT JOIN emp_photos ON T.employee_id = emp_photos.employee_id
                 LEFT JOIN (select pin, COUNT(pin) as total from fingerprints group by pin) as finger_count ON T.employee_id = finger_count.pin
                 WHERE rn BETWEEN ? AND ? ORDER BY id DESC";
-        $params[] = $start + 1;
-        $params[] = $end;
+        $params = array_merge($filterBindings, [$start + 1, $end]);
         
         $rows = DB::select($sql, $params);
 
-        $total = DB::table('employees')
-                    ->where('employee_id', 'like', "%$busqueda%")
-                    ->orWhere('name', 'like', "%$busqueda%")
-                    ->count();
+        $countSql = 'SELECT COUNT(*) AS total FROM employees ' . $filterCondition;
+        $count = DB::selectOne($countSql, $filterBindings);
+        $total = (int) ($count->total ?? 0);
 
         $employees = new LengthAwarePaginator($rows, $total, $perPage, $page, [
             'path' => request()->url(),
@@ -86,7 +94,7 @@ class EmployeeController extends Controller
 
         $devices = DB::table('devices')
             ->select('id','no_sn','descripcion')
-            ->leftjoin('giro.supervisor_giro.lectores_adms',
+            ->leftjoin(env('DB_DATABASE_GIRO').'.supervisor_giro.lectores_adms',
                 DB::raw("devices.no_sn COLLATE SQL_Latin1_General_CP1_CI_AS"),
                 '=',
                 DB::raw("lectores_adms.NUMERO_SERIE COLLATE SQL_Latin1_General_CP1_CI_AS")
@@ -94,6 +102,49 @@ class EmployeeController extends Controller
             ->orderBy('online', 'DESC')->get();
 
         return view('devices.employees', compact('employees', 'devices'));
+    }
+
+    public function EnrollFingerprint(Request $request)
+    {
+        $auditData = [
+            'user_id' => auth()->check() ? auth()->id() : null,
+            'action' => 'Enroll Employee',
+            'description' => 'Device SN: ' . $request->input('sn') . ', Employee ID: ' . $request->input('empid'),
+            'created_at' => now(),
+        ];
+        DB::table('audit_logs')->insert($auditData);
+
+        $sn = $request->input('sn');
+        $empid = $request->input('empid');
+        $dedo = $request->input('dedo');
+        $replicar = $request->input('replicar');
+        $lectores = $request->input('lectores');
+        $ids[] = Array();
+        foreach($dedo as $fid){
+            unset($ids);
+            $q = [];
+            $q['device_id'] = $sn;
+            $q['command'] = 'ENROLL_FP PIN=' . $empid . "\tFID=" . $fid . "\tRETRY=3\tOVERWRITE=1";
+            $q['data'] = '{}';
+            $q['created_at'] = now();
+            DB::table('device_commands')->insert($q);
+
+            $id = DB::table('device_commands')->select('id')->orderBy('id', 'desc')->first();
+
+            if($replicar){
+                $q = [];
+                $q['command_id'] = $id->id;
+                $q['pin'] = $prefix . $empid;
+                $q['fid'] = $fid;
+                foreach($lectores as $id){
+                    $ids[] = $id['id'];
+                }
+                $q['send_to'] = json_encode($ids);
+                $q['created_at'] = now();
+                DB::table('pending_replications')->insert($q);
+            }
+        }
+        return response()->json(['message' => "Lector enviado para enrollar empleado"]);
     }
 
     public function fingerprints(Request $request){
@@ -144,12 +195,18 @@ class EmployeeController extends Controller
 
     public function ListEmployees(Request $request)
     {
-        $sqlVig = "SELECT employee_id, name from employees 
-                    where CAST(employee_id AS VARCHAR) IN 
-                        (SELECT '" . env('PREFIJO_EMPRESA_CLIENTE') . "'+CLAVE 
-                        FROM " . env('DB_DATABASE_CLIENTE') . ".Supervisor_giro.EMPSDO 
-                        WHERE TIPO <> 'B' AND FECHA <= ? AND FECHA_SALIDA >= ?)";
-        $employees = DB::select($sqlVig, [now(),now()]);
+        $prefix = session('company_prefix', config('company.default_prefix'));
+        $clientEmployeeIds = DB::connection('cliente')
+            ->table('Supervisor_giro.EMPSDO')
+            ->selectRaw('? + CLAVE as employee_id', [$prefix])
+            ->where('TIPO', '<>', 'B')
+            ->where('FECHA', '<=', now())
+            ->where('FECHA_SALIDA', '>=', now())
+            ->pluck('employee_id');
+        $employees = DB::table('employees')
+            ->select('employee_id', 'name')
+            ->whereIn('employee_id', $clientEmployeeIds)
+            ->get();
 
         return response()->json(['employees' => $employees]);
     }
@@ -208,6 +265,10 @@ class EmployeeController extends Controller
                 ->where('pin', $employeeId)
                 ->update(['pin' => $newid]);
 
+            DB::table('biometric_templates')
+                ->where('pin', $employeeId)
+                ->update(['pin' => $newid]);
+
             DB::table('emp_photos')
                 ->where('employee_id', $employeeId)
                 ->update(['employee_id' => $newid]);
@@ -255,7 +316,10 @@ class EmployeeController extends Controller
                         'created_at' => now(),
                     ]);
 
-                    $fpdata = DB::table('fingerprints')->where('pin', $employeeId)->get();
+                    $fpdata = DB::table('fingerprints')
+                        ->where('pin', $employeeId)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fpdata as $fingerprint) {
                         $q['device_id'] = $deviceId;
                         $q['command'] = "DATA UPDATE FINGERTMP PIN=$fingerprint->pin\tFID=$fingerprint->fid\tSize=$fingerprint->size\tValid=$fingerprint->valid\tTMP=$fingerprint->template";
@@ -264,7 +328,10 @@ class EmployeeController extends Controller
                         DB::table('device_commands')->insert($q);
                     }
 
-                    $fcdata = DB::table('faces')->where('pin', $employeeId)->get();
+                    $fcdata = DB::table('faces')
+                        ->where('pin', $employeeId)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fcdata as $face) {
                         $q['device_id'] = $deviceId;
                         $q['command'] = "DATA UPDATE FACE\tPIN=$face->pin\tFID=$face->fid\tSize=$face->size\tValid=1\tTMP=$face->template";
@@ -294,7 +361,10 @@ class EmployeeController extends Controller
                         'created_at' => now(),
                     ]);
 
-                    $fpdata = DB::table('fingerprints')->where('pin', $employeeId)->get();
+                    $fpdata = DB::table('fingerprints')
+                        ->where('pin', $employeeId)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fpdata as $fingerprint) {
                         $q['device_id'] = $devices;
                         $q['command'] = "DATA UPDATE FINGERTMP PIN=$fingerprint->pin\tFID=$fingerprint->fid\tSize=$fingerprint->size\tValid=$fingerprint->valid\tTMP=$fingerprint->template";
@@ -303,7 +373,10 @@ class EmployeeController extends Controller
                         DB::table('device_commands')->insert($q);
                     }
                     
-                    $fcdata = DB::table('faces')->where('pin', $employeeId)->get();
+                    $fcdata = DB::table('faces')
+                        ->where('pin', $employeeId)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fcdata as $face) {
                         $q['device_id'] = $devices;
                         $q['command'] = "DATA UPDATE FACE\tPIN=$face->pin\tFID=$face->fid\tSize=$face->size\tValid=1\tTMP=$face->template";

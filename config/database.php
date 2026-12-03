@@ -111,7 +111,9 @@ return [
             'url' => env('DATABASE_URL'),
             'host' => env('DB_HOST', 'localhost'),
             'port' => env('DB_PORT', '1433'),
-            'database' => env('DB_DATABASE_CLIENTE', 'forge'),
+            'database' => env('MULTIEMPRESA', false)
+                ? null
+                : env('DB_DATABASE_CLIENTE', 'forge'),
             'username' => env('DB_USERNAME', 'forge'),
             'password' => env('DB_PASSWORD', ''),
             'charset' => 'utf8',

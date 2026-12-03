@@ -74,6 +74,12 @@ function OpenViewEmployeeReadersModal() {
     modal.show();
 }
 
+function CloseEnrollModal() {
+    var enrollModal = document.getElementById("enrollModal");
+    var modal = bootstrap.Modal.getInstance(enrollModal);
+    modal.hide();
+}
+
 function OpenEnrollEmployeeModal() {
     $("#loader-lu").addClass("is-active");
     var fingers = [
