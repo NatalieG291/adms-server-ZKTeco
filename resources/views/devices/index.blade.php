@@ -542,7 +542,7 @@
                             <div class="col-6">
                                 <label for="empid" class="col-form-label">ID Empleado</label>
                                 <div class="input-group">
-                                    <div class="input-group-text">{{env('PREFIJO_EMPRESA_CLIENTE')}}</div>
+                                    <div class="input-group-text">{{ session('company_prefix', config('company.default_prefix')) }}</div>
                                     <input type="text" class="form-control" id="empid">
                                 </div>
                             </div>

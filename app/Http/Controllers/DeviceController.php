@@ -6,6 +6,7 @@ use Yajra\DataTables\Facades\Datatables;
 use Illuminate\Http\Request;
 use App\Models\Device;
 use App\Models\Attendance;
+use App\Services\CompanyDirectory;
 use DB;
 use Carbon\Carbon;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -117,12 +118,13 @@ class DeviceController extends Controller
         $dedo = $request->input('dedo');
         $replicar = $request->input('replicar');
         $lectores = $request->input('lectores');
+        $prefix = session('company_prefix', config('company.default_prefix'));
         $ids[] = Array();
         foreach($dedo as $fid){
             unset($ids);
             $q = [];
             $q['device_id'] = $sn;
-            $q['command'] = 'ENROLL_FP PIN=' . env('PREFIJO_EMPRESA_CLIENTE') . $empid . "\tFID=" . $fid . "\tRETRY=3\tOVERWRITE=1";
+            $q['command'] = 'ENROLL_FP PIN=' . $prefix . $empid . "\tFID=" . $fid . "\tRETRY=3\tOVERWRITE=1";
             $q['data'] = '{}';
             $q['created_at'] = now();
             DB::table('device_commands')->insert($q);
@@ -132,7 +134,7 @@ class DeviceController extends Controller
             if($replicar){
                 $q = [];
                 $q['command_id'] = $id->id;
-                $q['pin'] = env('PREFIJO_EMPRESA_CLIENTE') . $empid;
+                $q['pin'] = $prefix . $empid;
                 $q['fid'] = $fid;
                 foreach($lectores as $id){
                     $ids[] = $id['id'];
@@ -325,14 +327,21 @@ class DeviceController extends Controller
                         ->pluck('CLAVE');
         }
         if($inexistente){
-            $sql = "SELECT e.employee_id FROM EMPLOYEES e WHERE CAST(e.employee_id as varchar) NOT IN (SELECT '" . env('PREFIJO_EMPRESA_CLIENTE') . "'+CLAVE FROM " . env('DB_DATABASE_CLIENTE') . ".Supervisor_giro.empprin)";
-            $employees = collect(DB::select($sql))->pluck('employee_id');
+            $prefix = session('company_prefix', config('company.default_prefix'));
+            $clientEmployeeIds = DB::connection('cliente')
+                ->table('Supervisor_giro.empprin')
+                ->selectRaw('? + CLAVE as employee_id', [$prefix])
+                ->pluck('employee_id');
+            $employees = DB::table('employees')
+                ->whereNotIn('employee_id', $clientEmployeeIds)
+                ->pluck('employee_id');
         }
 
         if($deleteDatabase){
             DB::table('employees')->whereIn('employee_id', $employees)->delete();
             DB::table('fingerprints')->whereIn('pin', $employees)->delete();
             DB::table('faces')->whereIn('pin', $employees)->delete();
+            DB::table('biometric_templates')->whereIn('pin', $employees)->delete();
             DB::table('emp_photos')->whereIn('employee_id', $employees)->delete();
         }
         if($sn){
@@ -416,7 +425,10 @@ class DeviceController extends Controller
                 DB::table('device_commands')->insert($q);
 
                 if($fp) {
-                    $fpdata = DB::table('fingerprints')->where('pin', $employee->employee_id)->get();
+                    $fpdata = DB::table('fingerprints')
+                        ->where('pin', $employee->employee_id)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fpdata as $fingerprint) {
                         $q['device_id'] = $sn;
                         $q['command'] = "DATA UPDATE FINGERTMP PIN=$fingerprint->pin\tFID=$fingerprint->fid\tSize=$fingerprint->size\tValid=$fingerprint->valid\tTMP=$fingerprint->template";
@@ -426,7 +438,10 @@ class DeviceController extends Controller
                     }
                 }
                 if($face) {
-                    $fcdata = DB::table('faces')->where('pin', $employee->employee_id)->get();
+                    $fcdata = DB::table('faces')
+                        ->where('pin', $employee->employee_id)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fcdata as $face) {
                         $q['device_id'] = $sn;
                         $q['command'] = "DATA UPDATE FACE\tPIN=$face->pin\tFID=$face->fid\tSize=$face->size\tValid=1\tTMP=$face->template";
@@ -460,7 +475,10 @@ class DeviceController extends Controller
                     DB::table('device_commands')->insert($q);
                 }
                 if($fp) {
-                    $fpdata = DB::table('fingerprints')->where('pin', $employee->employee_id)->get();
+                    $fpdata = DB::table('fingerprints')
+                        ->where('pin', $employee->employee_id)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fpdata as $fingerprint) {
                         $q['device_id'] = $sn;
                         $q['command'] = "DATA UPDATE FINGERTMP PIN=$fingerprint->pin\tFID=$fingerprint->fid\tSize=$fingerprint->size\tValid=$fingerprint->valid\tTMP=$fingerprint->template";
@@ -470,7 +488,10 @@ class DeviceController extends Controller
                     }
                 }
                 if($face) {
-                    $fcdata = DB::table('faces')->where('pin', $employee->employee_id)->get();
+                    $fcdata = DB::table('faces')
+                        ->where('pin', $employee->employee_id)
+                        ->where('template_index', 0)
+                        ->get();
                     foreach($fcdata as $face) {
                         $q['device_id'] = $sn;
                         $q['command'] = "DATA UPDATE FACE\tPIN=$face->pin\tFID=$face->fid\tSize=$face->size\tValid=1\tTMP=$face->template";
@@ -615,6 +636,14 @@ class DeviceController extends Controller
                 $bindings = [$startTime, $endTime];
             }
         }
+        $companyFilter = app(CompanyDirectory::class)
+            ->employeeVisibilityCondition('e.Company');
+        $employeeJoinForCount = '';
+        if ($companyFilter) {
+            $whereSql .= ($whereSql ? ' AND ' : ' WHERE ') . '(' . $companyFilter[0] . ')';
+            $bindings = array_merge($bindings, $companyFilter[1]);
+            $employeeJoinForCount = ' LEFT JOIN employees e ON CAST(a.employee_id AS NVARCHAR) = e.employee_id';
+        }
         if (!empty($employeeIds)) {
             $placeholders = implode(',', array_fill(0, count($employeeIds), '?'));
             $whereSql .= ($whereSql ? ' AND ' : ' WHERE ') . "a.employee_id IN ($placeholders)";
@@ -689,7 +718,7 @@ class DeviceController extends Controller
 
         $rows = DB::select($sql, array_merge($bindings, [$start + 1, $end]));
 
-        $countSql = "SELECT COUNT(*) AS cnt FROM attendances a " . ($whereSql ? ' ' . $whereSql : '');
+        $countSql = "SELECT COUNT(*) AS cnt FROM attendances a" . $employeeJoinForCount . ($whereSql ? ' ' . $whereSql : '');
         $countRow = DB::selectOne($countSql, $bindings);
         $total = $countRow ? (int) $countRow->cnt : 0;
 
@@ -698,16 +727,17 @@ class DeviceController extends Controller
             'query' => request()->query(),
         ]);
 
-        $sqlVig = "SELECT employee_id, name from employees 
-                    where CAST(employee_id AS VARCHAR) IN 
-                        (SELECT '" . env('PREFIJO_EMPRESA_CLIENTE') . "'+CLAVE 
-                        FROM " . env('DB_DATABASE_CLIENTE') . ".Supervisor_giro.EMPSDO 
-                        WHERE TIPO <> 'B' AND FECHA <= ? AND FECHA_SALIDA >= ?)";
-        $employees = DB::select($sqlVig, [$endDate ? $endDate : now(), $startDate ? $startDate : now()]);
+        $employeeQuery = DB::table('employees')->select('employee_id', 'name');
+        $employeeVisibilityFilter = app(CompanyDirectory::class)
+            ->employeeVisibilityCondition('employees.Company');
+        if ($employeeVisibilityFilter) {
+            $employeeQuery->whereRaw($employeeVisibilityFilter[0], $employeeVisibilityFilter[1]);
+        }
+        $employees = $employeeQuery->orderBy('employee_id')->get();
 
         $devices = DB::table('devices')
             ->select('id', 'descripcion')
-            ->leftjoin('giro.supervisor_giro.lectores_adms',
+            ->leftjoin(env('DB_DATABASE_GIRO').'.supervisor_giro.lectores_adms',
                 DB::raw("devices.no_sn COLLATE SQL_Latin1_General_CP1_CI_AS"),
                 '=',
                 DB::raw("lectores_adms.NUMERO_SERIE COLLATE SQL_Latin1_General_CP1_CI_AS")
@@ -731,7 +761,7 @@ class DeviceController extends Controller
                          ROW_NUMBER() OVER (ORDER BY timestamp DESC) AS rn
                   FROM attphoto
                 ) AS t
-                LEFT JOIN GIRO.Supervisor_giro.Lectores_adms l ON t.SN COLLATE SQL_Latin1_General_CP1_CI_AS = l.NUMERO_SERIE COLLATE SQL_Latin1_General_CP1_CI_AS
+                LEFT JOIN '.env('DB_DATABASE_GIRO').'.Supervisor_giro.Lectores_adms l ON t.SN COLLATE SQL_Latin1_General_CP1_CI_AS = l.NUMERO_SERIE COLLATE SQL_Latin1_General_CP1_CI_AS
                 WHERE rn BETWEEN ? AND ? ORDER BY timestamp DESC";
         $rows = DB::select($sql, [$start + 1, $end]);
         $total = DB::table('attphoto')->count();

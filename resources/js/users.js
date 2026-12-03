@@ -9,10 +9,14 @@ function newUserForm() {
     document.getElementById("userName").value = "";
     document.getElementById("userEmail").value = "";
     const listPermissions = document.querySelectorAll(
-        ".dropdown-list-permissions ul li",
+        "#permissionsSelect ul li",
     );
     listPermissions.forEach((item) => {
         const checkbox = item.querySelector('input[type="checkbox"]');
+        checkbox.checked = false;
+    });
+    window.editingCompanyKeys = [];
+    document.querySelectorAll("#companyPermissionsSelect input[type='checkbox']").forEach((checkbox) => {
         checkbox.checked = false;
     });
 }
@@ -29,6 +33,7 @@ function getUserData(email) {
         .then((r) => r.json())
         .then((data) => {
             var userData = data.data;
+            window.editingCompanyKeys = userData.company_keys || [];
             document.getElementById("userName").value = userData.name;
             document.getElementById("userEmail").value = userData.email;
             document.getElementById("newUserModalTitle").textContent =
@@ -36,14 +41,15 @@ function getUserData(email) {
             document.getElementById("userAction").textContent =
                 "Editar usuario";
             //const permissions = JSON.parse(userData.permissions);
-            const listPermissions = document.querySelectorAll(
-                ".dropdown-list-permissions ul li",
-            );
+            const listPermissions = document.querySelectorAll("#permissionsSelect ul li");
             listPermissions.forEach((item) => {
                 const checkbox = item.querySelector('input[type="checkbox"]');
                 checkbox.checked = userData.permissions.some(
                     (p) => p.name === checkbox.name,
                 );
+            });
+            document.querySelectorAll("#companyPermissionsSelect input[type='checkbox']").forEach((checkbox) => {
+                checkbox.checked = window.editingCompanyKeys.includes(checkbox.name);
             });
             $("#loader-lu").removeClass("is-active");
         });
@@ -84,7 +90,7 @@ function dropUser(email) {
 
 function newUser() {
     const listPermissions = document.querySelectorAll(
-        ".dropdown-list-permissions ul li",
+        "#permissionsSelect ul li",
     );
     const checkedPerIds = [];
     listPermissions.forEach((item) => {
@@ -92,6 +98,10 @@ function newUser() {
         if (checkbox && checkbox.checked) {
             checkedPerIds.push(checkbox.name);
         }
+    });
+    const checkedCompanyKeys = [];
+    document.querySelectorAll("#companyPermissionsSelect input[type='checkbox']:checked").forEach((checkbox) => {
+        checkedCompanyKeys.push(checkbox.name);
     });
 
     var nombre = document.getElementById("userName").value;
@@ -119,9 +129,17 @@ function newUser() {
                     email: email,
                     pass: pass,
                     perm: checkedPerIds,
+                    companies: checkedCompanyKeys,
                 }),
             })
-                .then((r) => r.json())
+                .then(async (response) => {
+                    const data = await response.json();
+                    if (!response.ok) {
+                        const errors = Object.values(data.errors || {}).flat();
+                        throw new Error(data.message || errors.join("\n") || "No se pudo guardar el usuario.");
+                    }
+                    return data;
+                })
                 .then((data) => {
                     $("#loader-lu").removeClass("is-active");
                     Swal.fire(data.message || "Usuario creado", "", "success");
@@ -131,7 +149,7 @@ function newUser() {
                 })
                 .catch((err) => {
                     console.error(err);
-                    Swal.fire("Error al crear el usuario", "", "error");
+                    Swal.fire(err.message || "Error al crear el usuario", "", "error");
                     $("#loader-lu").removeClass("is-active");
                 });
         }

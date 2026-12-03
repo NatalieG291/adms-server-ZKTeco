@@ -311,7 +311,7 @@
     @php
         $employeeRoutes = [
             'EditEmployeeData' => route('employee.EditEmployeeData'),
-            'enroll' => route('devices.enroll'),
+            'enroll' => route('employee.enroll-fingerprint'),
             'deleteEmployee' => route('devices.delete-employee'),
             'uploadPhoto' => route('employee.upload-photo'),
             'fingerprints' => route('employee.fingerprints'),
